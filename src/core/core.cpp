@@ -32,6 +32,11 @@ Core::Core(std::string &cartPath, std::function<void()> *contextFunc): aes(*this
     if (Settings::systemType) n3dsMode = (Settings::systemType == 2);
     LOG_INFO("Running in %s 3DS mode\n", n3dsMode ? "new" : "old");
 
+    // Boot from an NTR cartridge like ntrboot when there's no NAND to boot from
+    ntrBootCart = (!sdMmcs[0].hasNand() && cartridge.isNtrImage());
+    if ((ntrBoot = ntrBootCart))
+        LOG_INFO("No NAND found, so booting from the NTR cartridge with ntrboot\n");
+
     // Run any other post-construction initializers
     if (!memory.init()) throw ERROR_BOOTROM;
     for (int i = 0; i < MAX_CPUS; i++)
@@ -168,7 +173,17 @@ void Core::endFrame() {
     schedule(END_FRAME, 268111856 / 60);
 }
 
+void Core::endNtrBoot() {
+    // Release the ntrboot button combo and open the shell once the boot ROM hands off
+    if (!ntrBoot) return;
+    LOG_INFO("Boot ROM locked, so ending ntrboot button and shell overrides\n");
+    ntrBoot = false;
+}
+
 void Core::rebootSystem() {
+    // Re-arm ntrboot so the boot ROM takes the same path again
+    ntrBoot = ntrBootCart;
+
     // Reset individual components
     aes.reset();
     cartridge.reset();

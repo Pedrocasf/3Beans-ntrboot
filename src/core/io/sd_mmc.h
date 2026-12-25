@@ -31,6 +31,7 @@ public:
     void reset();
 
     bool init(SdMmc &other);
+    bool hasNand() { return nand != nullptr; }
     void readBlock();
     void writeBlock();
 

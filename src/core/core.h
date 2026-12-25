@@ -125,6 +125,7 @@ class Core {
 public:
     int fps = 0;
     bool n3dsMode = false;
+    bool ntrBoot = false;
 
     Aes aes;
     ArmInterp arms[MAX_CPUS];
@@ -159,11 +160,13 @@ public:
     void runFrame() { (*runFunc)(*this); }
     void schedule(Task task, uint64_t cycles);
     void initDsp();
+    void endNtrBoot();
 
 private:
     std::function<void()> tasks[MAX_TASKS];
     void (*runFunc)(Core&) = &ArmInterp::runFrame<false, false>;
     int dspCurrent = 0;
+    bool ntrBootCart = false;
 
     std::chrono::steady_clock::time_point lastFpsTime;
     int fpsCount = 0;

@@ -64,6 +64,7 @@ public:
     void reset();
 
     void loadOtp(FILE *file);
+    const uint8_t *getBoot11() { return boot11; }
     void updateMap(bool arm9, uint32_t start, uint32_t end);
 
     template <typename T> T read(CpuId id, uint32_t address);

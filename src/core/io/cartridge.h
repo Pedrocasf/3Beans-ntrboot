@@ -35,6 +35,12 @@ enum ReplyCmd {
     REPLY_CARD2
 };
 
+enum NtrMode {
+    NTR_RAW = 0,
+    NTR_KEY1,
+    NTR_KEY2
+};
+
 class Cartridge {
 public:
     Cartridge(Core &core, std::string &cartPath);
@@ -42,6 +48,7 @@ public:
     void reset();
 
     void updateSave();
+    bool isNtrImage() { return ntrImage; }
     void ntrWordReady();
     void ctrWordReady();
 
@@ -92,6 +99,12 @@ private:
     std::string savePath;
     bool saveDirty = false;
 
+    bool ntrImage = false;
+    uint32_t ntrFirmBase = 0;
+    NtrMode ntrMode = NTR_RAW;
+    uint32_t ntrAddress = 0;
+    uint32_t key1Buf[0x412] = {};
+
     uint32_t cartBase = -1;
     uint32_t cartBlock[0x200] = {};
     std::queue<uint32_t> ctrFifo;
@@ -124,5 +137,9 @@ private:
     uint32_t spiFifoIntStat = 0;
 
     uint32_t readCart(uint32_t address);
+    uint32_t key1F(uint32_t z);
+    void key1Decrypt(uint32_t *data);
+    void initKey1();
     uint8_t spiTransfer(uint8_t value);
+    void ntrCommand(uint64_t cmd);
 };

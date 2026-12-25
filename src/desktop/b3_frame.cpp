@@ -334,9 +334,10 @@ void b3Frame::releaseScreen() {
 }
 
 void b3Frame::insertCart(wxCommandEvent &event) {
-    // Open a file browser for cartridge ROMs
+    // Open a file browser for cartridge ROMs, including ntrboot FIRMs and NTR images
     wxFileDialog romSelect(this, "Select Cart ROM", "", "",
-        "3DS Cart ROMs (*.3ds, *.cci)|*.3ds;*.cci", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+        "3DS Cart ROMs (*.3ds, *.cci)|*.3ds;*.cci|ntrboot Carts (*.firm, *.nds, *.bin)|*.firm;*.nds;*.bin|"
+        "All Files (*.*)|*.*", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (romSelect.ShowModal() == wxID_CANCEL) return;
 
     // Set the cartridge path and start or restart the core

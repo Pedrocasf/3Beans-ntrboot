@@ -260,6 +260,7 @@ void Memory::writeCfg11MpCnt(uint32_t mask, uint32_t value) {
 void Memory::writeCfg9Sysprot9(uint8_t value) {
     // Set bits in the CFG9_SYSPROT9 register without clearing
     cfg9Sysprot9 |= (value & 0x3);
+    if (value & BIT(0)) core.endNtrBoot();
 
     // Update the ARM9 memory map in affected regions
     updateMap(true, 0xFFFF8000, 0xFFFFFFFF);

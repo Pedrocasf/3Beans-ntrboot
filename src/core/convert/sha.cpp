@@ -199,8 +199,9 @@ void Sha::update() {
             hash2(src);
     }
 
-    // Set or clear SHA in DRQs based on CPU type
-    if ((shaCnt & BIT(2)) && inFifo.empty() && outFifo.empty()) {
+    // Set or clear SHA in DRQs based on CPU type, requesting while there's room for a half block
+    // in both FIFOs, since the boot ROM feeds 8-word blocks that only get hashed and forwarded in pairs
+    if ((shaCnt & BIT(2)) && inFifo.size() <= 8 && outFifo.size() <= 8) {
         if (arm9) {
             core.ndma.setDrq(0xA);
             core.cdmas[XDMA].setDrq(0x6);
