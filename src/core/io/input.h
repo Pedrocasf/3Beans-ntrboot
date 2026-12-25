@@ -44,7 +44,7 @@ public:
     uint32_t readSpiFifoData();
     uint32_t readSpiFifoIntMask() { return spiFifoIntMask; }
     uint32_t readSpiFifoIntStat() { return spiFifoIntStat; }
-    uint16_t readHidPad() { return hidPad; }
+    uint16_t readHidPad();
 
     void writeSpiFifoCnt(uint32_t mask, uint32_t value);
     void writeSpiFifoSelect(uint32_t mask, uint32_t value);

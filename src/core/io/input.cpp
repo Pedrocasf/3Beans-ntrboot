@@ -26,6 +26,11 @@ void Input::reset() {
     spiFifoIntMask = spiFifoIntStat = 0;
 }
 
+uint16_t Input::readHidPad() {
+    // Hold Start, Select, and X during ntrboot, which the boot ROM checks for
+    return core.ntrBoot ? (hidPad & ~(BIT(2) | BIT(3) | BIT(10))) : hidPad;
+}
+
 void Input::pressKey(int key) {
     // Clear key bits to indicate presses
     if (key < 12)

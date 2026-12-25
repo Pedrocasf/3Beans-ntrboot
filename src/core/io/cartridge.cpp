@@ -25,12 +25,29 @@ const uint16_t Cartridge::ctrClocks[] = { 64, 80, 96, 128, 160, 256, 256, 256 };
 Cartridge::Cartridge(Core &core, std::string &cartPath): core(core) {
     // Open a cartridge file if a path was provided
     if (cartPath.empty() || !(cartFile = fopen(cartPath.c_str(), "rb"))) return;
-    if (Settings::cartAutoBoot) core.aes.autoBoot();
     cfg9CardPower &= ~BIT(0); // Inserted
-
-    // Determine a primary 3DS cartridge ID based on ROM size, from 128MB to 4GB
     fseek(cartFile, 0, SEEK_END);
     cartSize = ftell(cartFile);
+
+    // Treat the cartridge as an NTR image for ntrboot if it doesn't have a CTR NCSD header
+    if (readCart(0x100) != 0x4453434E) { // "NCSD"
+        // The boot ROM reads an ntrboot FIRM from NTR offset 0x7E00, so present a bare FIRM file there
+        ntrImage = true;
+        if (readCart(0x0) == 0x4D524946) { // "FIRM"
+            ntrFirmBase = 0x7E00;
+            cartSize += ntrFirmBase;
+        }
+
+        // Use a DS-style chip ID with the ROM size in megabytes, capped at 512MB
+        uint32_t sizeMb = std::max<uint64_t>(1, std::min<uint64_t>(0x200, (cartSize + 0xFFFFF) >> 20));
+        cartId1 = ((sizeMb - 1) << 8) | 0xC2;
+        LOG_INFO("Cartridge is an NTR image%s, and its chip ID is 0x%X\n",
+            ntrFirmBase ? " made from a bare ntrboot FIRM" : "", cartId1);
+        return;
+    }
+
+    // Determine a primary 3DS cartridge ID based on ROM size, from 128MB to 4GB
+    if (Settings::cartAutoBoot) core.aes.autoBoot();
     const uint8_t ids[] = { 0x7F, 0xFF, 0xFE, 0xFA, 0xF8, 0xF0 };
     uint8_t idx = 0;
     while ((0x8000000 << idx) < cartSize && idx < 5) idx++;
@@ -107,6 +124,8 @@ void Cartridge::reset() {
     ntrReply = ctrReply = REPLY_NONE;
     ntrCount = ctrReadCount = ctrWriteCount = spiCount = spiTotal = 0;
     ctrAddress = spiAddress = spiCommand = spiStatus = 0;
+    ntrMode = NTR_RAW;
+    ntrAddress = 0;
     ntrMcnt = ntrRomcnt = ctrCnt = ctrBlkcnt = ctrSeccnt = 0;
     spiFifoCnt = spiFifoSelect = spiFifoBlklen = 0;
     spiFifoIntMask = spiFifoIntStat = 0;
@@ -115,8 +134,9 @@ void Cartridge::reset() {
 }
 
 uint32_t Cartridge::readCart(uint32_t address) {
-    // Handle overflow and CARD2 save reads
-    if (address >= cartSize) return 0xFFFFFFFF;
+    // Handle overflow and CARD2 save reads, and leave the space before a bare ntrboot FIRM empty
+    if (address >= cartSize || address < ntrFirmBase) return 0xFFFFFFFF;
+    address -= ntrFirmBase;
     if (address >= saveBase && address < saveBase + saveSize2)
         return *(uint32_t*)&saveData[address - saveBase];
 
@@ -127,6 +147,38 @@ uint32_t Cartridge::readCart(uint32_t address) {
         fread(cartBlock, sizeof(uint32_t), 0x200, cartFile);
     }
     return cartBlock[(address >> 2) & 0x1FF];
+}
+
+uint32_t Cartridge::key1F(uint32_t z) {
+    // Run the Blowfish round function on a value using the KEY1 S-boxes
+    uint32_t a = key1Buf[0x12 + (z >> 24)];
+    uint32_t b = key1Buf[0x112 + ((z >> 16) & 0xFF)];
+    uint32_t c = key1Buf[0x212 + ((z >> 8) & 0xFF)];
+    uint32_t d = key1Buf[0x312 + (z & 0xFF)];
+    return ((a + b) ^ c) + d;
+}
+
+void Cartridge::key1Decrypt(uint32_t *data) {
+    // Decrypt a 64-bit value with KEY1 Blowfish, in the order the cartridge receives it
+    uint32_t y = data[0], x = data[1];
+    for (int i = 0x11; i >= 0x2; i--) {
+        uint32_t z = key1Buf[i] ^ x;
+        x = key1F(z) ^ y;
+        y = z;
+    }
+    data[0] = x ^ key1Buf[1];
+    data[1] = y ^ key1Buf[0];
+}
+
+void Cartridge::initKey1() {
+    // Build the retail ntrboot KEY1 table like the ARM9 boot ROM does, from the 4KB of
+    // Blowfish data in the ARM11 boot ROM: the S-boxes are copied directly, and each
+    // P-array byte is looked up in that data using the data's own first 0x48 bytes
+    const uint8_t *data = core.memory.getBoot11() + 0xB498;
+    uint8_t *buf = (uint8_t*)key1Buf;
+    for (int i = 0; i < 0x48; i++)
+        buf[i] = data[data[i] + ((i & 0xF) << 8)];
+    memcpy(&buf[0x48], data, 0x1000);
 }
 
 void Cartridge::updateSave() {
@@ -301,6 +353,14 @@ uint32_t Cartridge::readNtrData() {
         // Reply with the secondary 3DS cartridge chip ID
         return cartId2;
 
+    case REPLY_HEADER:
+        // Reply with data from the first 4KB of an NTR image, repeating
+        return readCart(((ntrAddress += 4) - 4) & 0xFFF);
+
+    case REPLY_ROM:
+        // Reply with data from any address in an NTR image
+        return readCart((ntrAddress += 4) - 4);
+
     default:
         // Reply with all high bits when there's no data
         return 0xFFFFFFFF;
@@ -371,8 +431,13 @@ void Cartridge::writeNtrRomcnt(uint32_t mask, uint32_t value) {
     uint64_t cmd = BSWAP64((uint64_t(ntrCmd[1]) << 32) | ntrCmd[0]);
     ntrReply = REPLY_NONE;
 
-    // Interpret the NTRCARD command
-    if (cartFile && !ctrMode) {
+    // Interpret the NTRCARD command for NTR images, which can be booted with ntrboot
+    if (cartFile && ntrImage) {
+        ntrCommand(cmd);
+    }
+
+    // Interpret the NTRCARD command for CTR cartridges before they switch modes
+    else if (cartFile && !ctrMode) {
         switch (cmd >> 56) {
         case 0x90: // Chip ID 1
             // Switch to primary chip ID reply state
@@ -412,6 +477,88 @@ void Cartridge::writeNtrRomcnt(uint32_t mask, uint32_t value) {
 
     // Schedule the first word at either 4.2MHz or 6.7MHz per byte
     core.schedule(NTR_WORD_READY, (ntrRomcnt & BIT(27)) ? 256 : 160);
+}
+
+void Cartridge::ntrCommand(uint64_t cmd) {
+    // Decrypt KEY1 commands, which are sent as two words in reverse order
+    if (ntrMode == NTR_KEY1) {
+        uint32_t data[2] = { uint32_t(cmd), uint32_t(cmd >> 32) };
+        key1Decrypt(data);
+        cmd = (uint64_t(data[1]) << 32) | data[0];
+    }
+
+    switch (ntrMode) {
+    case NTR_RAW:
+        switch (cmd >> 56) {
+        case 0x9F: // Dummy
+            return;
+
+        case 0x00: // Header
+            // Switch to header reply state and reset the address
+            ntrReply = REPLY_HEADER;
+            ntrAddress = 0;
+            return;
+
+        case 0x90: // Chip ID
+            // Switch to chip ID reply state
+            ntrReply = REPLY_CHIP1;
+            return;
+
+        case 0x3C: // Activate KEY1
+            // Set up the KEY1 table and switch to KEY1 mode
+            LOG_INFO("NTR cartridge switching to KEY1 mode\n");
+            if (Settings::unitType != 0)
+                LOG_WARN("Dev unit ntrboot uses a different KEY1 table, which isn't supported\n");
+            initKey1();
+            ntrMode = NTR_KEY1;
+            return;
+        }
+        break;
+
+    case NTR_KEY1:
+        switch (cmd >> 60) {
+        case 0x4: // Activate KEY2
+            // Do nothing, since KEY2 is transparent when neither side emulates it
+            return;
+
+        case 0x1: // Chip ID
+            // Switch to chip ID reply state
+            ntrReply = REPLY_CHIP1;
+            return;
+
+        case 0x2: // Secure area block
+            // Read a 4KB secure area block, with the block number in bits 44-59
+            ntrReply = REPLY_ROM;
+            ntrAddress = ((cmd >> 44) & 0xFFFF) << 12;
+            return;
+
+        case 0xA: // Enter main data mode
+            // Switch to KEY2 mode
+            LOG_INFO("NTR cartridge switching to KEY2 mode\n");
+            ntrMode = NTR_KEY2;
+            return;
+        }
+        break;
+
+    case NTR_KEY2:
+        switch (cmd >> 56) {
+        case 0xB7: // Data read
+            // Switch to ROM reply state and set the 32-bit address
+            ntrReply = REPLY_ROM;
+            ntrAddress = cmd >> 24;
+            LOG_INFO("Starting NTRCARD read from address 0x%X with size 0x%X\n", ntrAddress, ntrCount);
+            return;
+
+        case 0xB8: // Chip ID
+            // Switch to chip ID reply state
+            ntrReply = REPLY_CHIP1;
+            return;
+        }
+        break;
+    }
+
+    // Catch unknown NTRCARD commands
+    LOG_CRIT("Unknown NTRCARD command in mode %d: 0x%llX\n", ntrMode, (unsigned long long)cmd);
 }
 
 void Cartridge::writeNtrCmd(int i, uint32_t mask, uint32_t value) {

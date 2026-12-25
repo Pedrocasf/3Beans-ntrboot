@@ -41,6 +41,13 @@ dependencies. Navigate to the project root directory and run `make -j$(nproc)` t
 manager like [Homebrew](https://brew.sh) on macOS, or a built-in one on Linux. Run `make` in the project root directory
 to start building.
 
+### Booting Without a NAND Dump (ntrboot)
+If the NAND dump is missing, 3Beans can boot the way ntrboot does on real hardware. Insert an ntrboot cart with
+`File > Insert Cart ROM`, and the boot ROM will see Start + Select + X held with the shell closed and load a FIRM from
+the cart. The cart can be a bare ntrboot FIRM file like `boot9strap_ntr.firm` (or `GodMode9_ntr.firm`), or an NTR image
+with the FIRM at offset 0x7E00. From there, boot9strap loads `boot.firm` from the SD image as usual. Only retail units
+are supported, and raw flash dumps from physical flashcarts won't work, since each flashcart lays out its flash differently.
+
 ### References
 * [GBATEK](https://problemkaputt.de/gbatek.htm) - Incomplete but great reference for the 3DS hardware
 * [3DBrew](https://www.3dbrew.org) - Comprehensive wiki covering high- and low-level details
